@@ -1,0 +1,62 @@
+services:
+  vpn:
+    build:
+      context: ./vpn
+      dockerfile: Dockerfile
+    container_name: vpn
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    env_file:
+      - .env
+    restart: unless-stopped
+
+  aria2:
+    build:
+      context: ./aria2
+      dockerfile: Dockerfile
+    container_name: aria2
+    network_mode: "service:vpn"
+    depends_on:
+      vpn:
+        condition: service_healthy
+    environment:
+      - ARIA2_RPC_SECRET=${ARIA2_RPC_SECRET:-CHANGE_ME_STRONG_SECRET}
+      - RCLONE_QUEUE_DIR=/storage/.queue
+    volumes:
+      - ${STORAGE_DIR:-./storage}:/storage
+      - ./aria2/aria2.conf:/config/aria2.conf:ro
+      - ./aria2/on-complete.sh:/config/on-complete.sh:ro
+    restart: unless-stopped
+
+  rclone:
+    build:
+      context: ./rclone
+      dockerfile: Dockerfile
+    container_name: rclone
+    environment:
+      - RCLONE_REMOTE=${RCLONE_REMOTE:-gdrive:}
+      - RCLONE_ROOT_FOLDER_ID=${RCLONE_ROOT_FOLDER_ID:-}
+      - RCLONE_CLIENT_ID=${RCLONE_CLIENT_ID:-}
+      - RCLONE_CLIENT_SECRET=${RCLONE_CLIENT_SECRET:-}
+      - RCLONE_TOKEN=${RCLONE_TOKEN:-}
+      - DOWNLOAD_DIR=/storage/download
+      - RCLONE_QUEUE_DIR=/storage/.queue
+    volumes:
+      - ${STORAGE_DIR:-./storage}:/storage
+      - ./rclone/rclone.conf:/config/rclone/rclone.conf:ro
+    restart: unless-stopped
+
+  nginx:
+    build:
+      context: ./nginx
+      dockerfile: Dockerfile
+    container_name: nginx
+    depends_on:
+      - aria2
+    ports:
+      - "${ARIANG_PORT:-8080}:80"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    restart: unless-stopped

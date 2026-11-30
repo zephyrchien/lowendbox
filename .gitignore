@@ -1,0 +1,21 @@
+# Secrets & local environment
+.env
+.env.*
+!.env.example
+
+# Runtime data & downloads
+storage/
+downloads/
+vpn/gluetun/
+
+# Logs & transient state
+*.log
+*.session
+*.dat
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*~
+*.swp
+*.swo
