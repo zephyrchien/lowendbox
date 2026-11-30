@@ -8,10 +8,40 @@ DOWNLOAD_DIR="${DOWNLOAD_DIR:-/storage/download}"
 DOWNLOAD_DIR="${DOWNLOAD_DIR%/}"
 REMOTE="${RCLONE_REMOTE:-gdrive:}"
 
+if [[ "$REMOTE" == *:* ]]; then
+  REMOTE_NAME="${REMOTE%%:*}"
+  REMOTE_BASE_PATH="${REMOTE#*:}"
+else
+  REMOTE_NAME="$REMOTE"
+  REMOTE_BASE_PATH=""
+fi
+
+REMOTE_BASE_PATH="${REMOTE_BASE_PATH#/}"
+REMOTE_BASE_PATH="${REMOTE_BASE_PATH%/}"
+
+PREFIX="${RCLONE_PREFIX:-}"
+PREFIX="${PREFIX#/}"
+PREFIX="${PREFIX%/}"
+
+DEST_PATH=""
+if [[ -n "$REMOTE_BASE_PATH" && -n "$PREFIX" ]]; then
+  DEST_PATH="${REMOTE_BASE_PATH}/${PREFIX}"
+elif [[ -n "$REMOTE_BASE_PATH" ]]; then
+  DEST_PATH="$REMOTE_BASE_PATH"
+elif [[ -n "$PREFIX" ]]; then
+  DEST_PATH="$PREFIX"
+fi
+
+if [[ -n "$DEST_PATH" ]]; then
+  REMOTE_DEST_BASE="${REMOTE_NAME}:${DEST_PATH}"
+else
+  REMOTE_DEST_BASE="${REMOTE_NAME}:"
+fi
+
 setup_rclone_config() {
   local template_conf="${RCLONE_CONFIG:-/config/rclone/rclone.conf}"
   local runtime_conf="/tmp/rclone.conf"
-  local remote_name="${REMOTE%%:*}"
+  local remote_name="$REMOTE_NAME"
 
   if [[ ! -f "$template_conf" ]]; then
     echo "[$(date -Is)] Warning: rclone config not found at $template_conf" >&2
@@ -117,11 +147,11 @@ process_job() {
 
   local is_dir=0
   local target=""
-  local remote_dest="$REMOTE"
+  local remote_dest="$REMOTE_DEST_BASE"
 
   if [[ "$num_files" -eq 1 ]]; then
     target="$first_file"
-    remote_dest="$REMOTE"
+    remote_dest="$REMOTE_DEST_BASE"
   else
     local rel_path="${first_file#"$DOWNLOAD_DIR"/}"
     local top_folder="${rel_path%%/*}"
@@ -132,7 +162,11 @@ process_job() {
     fi
     is_dir=1
     target="$DOWNLOAD_DIR/$top_folder"
-    remote_dest="${REMOTE}${top_folder}"
+    if [[ "$REMOTE_DEST_BASE" == *: ]]; then
+      remote_dest="${REMOTE_DEST_BASE}${top_folder}"
+    else
+      remote_dest="${REMOTE_DEST_BASE}/${top_folder}"
+    fi
   fi
 
   local marker=""
@@ -209,7 +243,7 @@ process_job() {
   fi
 }
 
-echo "[$(date -Is)] rclone worker started (queue=$QUEUE_DIR, downloads=$DOWNLOAD_DIR, remote=$REMOTE)"
+echo "[$(date -Is)] rclone worker started (queue=$QUEUE_DIR, downloads=$DOWNLOAD_DIR, dest=$REMOTE_DEST_BASE)"
 
 shopt -s nullglob
 while [[ "$STOP" -eq 0 ]]; do

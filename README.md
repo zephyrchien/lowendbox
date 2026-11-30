@@ -8,7 +8,7 @@ A self-hosted Docker Compose seedbox that routes `aria2c` through WireGuard (`vp
    - Replace `WIREGUARD_PRIVATE_KEY` with your Proton VPN WireGuard private key (or uncomment the Custom WireGuard section).
    - Change `ARIA2_RPC_SECRET` from `CHANGE_ME_STRONG_SECRET` to a strong secret.
    - Set `RCLONE_ROOT_FOLDER_ID`, `RCLONE_CLIENT_ID`, `RCLONE_CLIENT_SECRET`, and `RCLONE_TOKEN` (injected into `rclone/rclone.conf` at runtime).
-   - Optionally adjust `STORAGE_DIR` (default `./storage`), `RCLONE_REMOTE` (default `gdrive:`), and `ARIANG_PORT` (default `8080`).
+   - Optionally adjust `STORAGE_DIR` (default `./storage`), `RCLONE_REMOTE` (default `gdrive:`), `RCLONE_PREFIX` (optional remote subfolder prefix), and `ARIANG_PORT` (default `8080`).
 2. **Confirm your `rclone` remote** in `rclone/rclone.conf`:
    - Ensure the section name matches `RCLONE_REMOTE` (e.g. `[gdrive]`).
 3. **Ensure script permissions** (preserved in the zip, or run if needed):
