@@ -13,7 +13,7 @@ A self-hosted Docker Compose seedbox that routes `aria2c` through WireGuard (`vp
    - Ensure the section name matches `RCLONE_REMOTE` (e.g. `[gdrive]`).
 3. **Ensure script permissions** (preserved in the zip, or run if needed):
    ```bash
-   chmod +x aria2/entrypoint.sh aria2/on-complete.sh rclone/worker.sh
+   chmod +x aria2/entrypoint.sh aria2/on-bt-complete.sh aria2/on-complete.sh rclone/worker.sh
    ```
 4. **Build and start the stack**:
    ```bash

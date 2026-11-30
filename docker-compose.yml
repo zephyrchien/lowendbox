@@ -28,6 +28,7 @@ services:
       - ${STORAGE_DIR:-./storage}:/storage
       - ./aria2/aria2.conf:/config/aria2.conf:ro
       - ./aria2/on-complete.sh:/config/on-complete.sh:ro
+      - ./aria2/on-bt-complete.sh:/config/on-bt-complete.sh:ro
     restart: unless-stopped
 
   rclone:

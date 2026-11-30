@@ -3,7 +3,9 @@ set -euo pipefail
 
 QUEUE_DIR="${RCLONE_QUEUE_DIR:-/storage/.queue}"
 FAILED_DIR="$QUEUE_DIR/failed"
+COPIED_DIR="$QUEUE_DIR/copied"
 DOWNLOAD_DIR="${DOWNLOAD_DIR:-/storage/download}"
+DOWNLOAD_DIR="${DOWNLOAD_DIR%/}"
 REMOTE="${RCLONE_REMOTE:-gdrive:}"
 
 setup_rclone_config() {
@@ -51,7 +53,7 @@ setup_rclone_config() {
 }
 
 setup_rclone_config
-mkdir -p "$QUEUE_DIR" "$FAILED_DIR"
+mkdir -p "$QUEUE_DIR" "$FAILED_DIR" "$COPIED_DIR"
 
 STOP=0
 INOTIFY_PID=""
@@ -66,72 +68,143 @@ cleanup() {
 
 trap cleanup SIGTERM SIGINT
 
+prune_empty_parents() {
+  local dir
+  dir="$(dirname -- "$1")"
+  while [[ "$dir" == "$DOWNLOAD_DIR/"* && "$dir" != "$DOWNLOAD_DIR" ]]; do
+    rmdir "$dir" 2>/dev/null || break
+    dir="$(dirname -- "$dir")"
+  done
+}
+
 process_job() {
   local job_file="$1"
-  local gid=""
-  local num_files=""
-  local first_file=""
+  local f1="" f2="" f3="" f4=""
 
   {
-    IFS= read -r -d '' gid || true
-    IFS= read -r -d '' num_files || true
-    IFS= read -r -d '' first_file || true
+    IFS= read -r -d '' f1 || true
+    IFS= read -r -d '' f2 || true
+    IFS= read -r -d '' f3 || true
+    IFS= read -r -d '' f4 || true
   } < "$job_file"
 
-  if [[ -z "$num_files" || ! "$num_files" =~ ^[0-9]+$ || "$num_files" -eq 0 || -z "$first_file" ]]; then
+  local action gid num_files first_file
+  if [[ -n "$f4" ]]; then
+    action="$f1"
+    gid="$f2"
+    num_files="$f3"
+    first_file="$f4"
+  else
+    # Backwards compatibility with legacy 3-field job files
+    action="finish"
+    gid="$f1"
+    num_files="$f2"
+    first_file="$f3"
+  fi
+
+  if [[ "$action" != "copy" && "$action" != "finish" ]] \
+    || [[ -z "$num_files" || ! "$num_files" =~ ^[0-9]+$ || "$num_files" -eq 0 || -z "$first_file" ]]; then
     echo "[$(date -Is)] Invalid job file, moving to failed: $job_file" >&2
     mv "$job_file" "$FAILED_DIR/"
     return 0
   fi
 
-  local rc=0
+  if [[ "$first_file" != "$DOWNLOAD_DIR/"* ]]; then
+    echo "[$(date -Is)] Path outside DOWNLOAD_DIR ($DOWNLOAD_DIR), moving job to failed: $first_file" >&2
+    mv "$job_file" "$FAILED_DIR/"
+    return 0
+  fi
+
+  local is_dir=0
+  local target=""
+  local remote_dest="$REMOTE"
+
   if [[ "$num_files" -eq 1 ]]; then
-    if [[ ! -e "$first_file" ]]; then
-      echo "[$(date -Is)] Skipping missing file (gid=$gid): $first_file" >&2
-      rm -f "$job_file"
-      return 0
-    fi
-    echo "[$(date -Is)] Moving file (gid=$gid): $first_file -> $REMOTE"
-    rclone move "$first_file" "$REMOTE" \
-      --drive-chunk-size=64M \
-      --transfers=2 \
-      --drive-stop-on-upload-limit \
-      --log-level=INFO || rc=$?
+    target="$first_file"
+    remote_dest="$REMOTE"
   else
-    if [[ "$first_file" != "$DOWNLOAD_DIR/"* ]]; then
-      echo "[$(date -Is)] Path outside DOWNLOAD_DIR ($DOWNLOAD_DIR), moving job to failed: $first_file" >&2
+    local rel_path="${first_file#"$DOWNLOAD_DIR"/}"
+    local top_folder="${rel_path%%/*}"
+    if [[ -z "$top_folder" || "$top_folder" == "." || "$top_folder" == ".." ]]; then
+      echo "[$(date -Is)] Invalid top folder for multi-file job, moving to failed: $first_file" >&2
       mv "$job_file" "$FAILED_DIR/"
       return 0
     fi
-
-    local rel_path="${first_file#"$DOWNLOAD_DIR"/}"
-    local top_folder="${rel_path%%/*}"
-    local target_dir="$DOWNLOAD_DIR/$top_folder"
-
-    if [[ -z "$top_folder" || ! -d "$target_dir" ]]; then
-      echo "[$(date -Is)] Skipping missing folder (gid=$gid): $target_dir" >&2
-      rm -f "$job_file"
-      return 0
-    fi
-
-    echo "[$(date -Is)] Moving folder (gid=$gid): $target_dir -> ${REMOTE}${top_folder}"
-    rclone move "$target_dir" "${REMOTE}${top_folder}" \
-      --drive-chunk-size=64M \
-      --transfers=4 \
-      --drive-stop-on-upload-limit \
-      --delete-empty-src-dirs \
-      --log-level=INFO || rc=$?
-
-    if [[ "$rc" -eq 0 ]]; then
-      rmdir "$target_dir" 2>/dev/null || true
-    fi
+    is_dir=1
+    target="$DOWNLOAD_DIR/$top_folder"
+    remote_dest="${REMOTE}${top_folder}"
   fi
 
+  local marker=""
+  if [[ -n "$gid" && "$gid" =~ ^[A-Za-z0-9_-]+$ ]]; then
+    marker="$COPIED_DIR/$gid"
+  fi
+
+  # BT download already copied before seeding: delete local files now that seeding finished
+  if [[ "$action" == "finish" && -n "$marker" && -f "$marker" ]]; then
+    if [[ -e "$target" ]]; then
+      echo "[$(date -Is)] Already copied (gid=$gid), deleting local target: $target"
+      if [[ "$is_dir" -eq 1 ]]; then
+        rm -rf -- "$target"
+      else
+        rm -f -- "$target"
+        prune_empty_parents "$target"
+      fi
+    else
+      echo "[$(date -Is)] Already copied (gid=$gid), local target already gone: $target"
+    fi
+    rm -f "$marker" "$job_file"
+    echo "[$(date -Is)] Completed cleanup job (gid=$gid)"
+    return 0
+  fi
+
+  # Otherwise upload: "copy" keeps local files for seeding; "finish" moves and deletes locally
+  if [[ "$is_dir" -eq 1 && ! -d "$target" ]] || [[ "$is_dir" -eq 0 && ! -e "$target" ]]; then
+    echo "[$(date -Is)] Skipping missing target (action=$action, gid=$gid): $target" >&2
+    rm -f "$job_file"
+    return 0
+  fi
+
+  local rclone_cmd="move"
+  local extra_flags=()
+  if [[ "$action" == "copy" ]]; then
+    rclone_cmd="copy"
+  elif [[ "$is_dir" -eq 1 ]]; then
+    extra_flags+=(--delete-empty-src-dirs)
+  fi
+
+  local transfers=2
+  if [[ "$is_dir" -eq 1 ]]; then
+    transfers=4
+  fi
+
+  echo "[$(date -Is)] Running rclone $rclone_cmd (gid=$gid): $target -> $remote_dest"
+  local rc=0
+  rclone "$rclone_cmd" "$target" "$remote_dest" \
+    --drive-chunk-size=64M \
+    --transfers="$transfers" \
+    --drive-stop-on-upload-limit \
+    --exclude='*.aria2' \
+    --log-level=INFO \
+    "${extra_flags[@]}" || rc=$?
+
   if [[ "$rc" -eq 0 ]]; then
-    echo "[$(date -Is)] Completed job (gid=$gid)"
+    if [[ "$action" == "copy" ]]; then
+      if [[ -n "$marker" ]]; then
+        touch "$marker"
+      fi
+      echo "[$(date -Is)] Completed copy job (gid=$gid); local files kept for seeding"
+    else
+      if [[ "$is_dir" -eq 1 ]]; then
+        rmdir "$target" 2>/dev/null || true
+      else
+        prune_empty_parents "$target"
+      fi
+      echo "[$(date -Is)] Completed move job (gid=$gid)"
+    fi
     rm -f "$job_file"
   else
-    echo "[$(date -Is)] Upload failed (rc=$rc, gid=$gid), moving job to failed: $job_file" >&2
+    echo "[$(date -Is)] Upload failed (action=$action, rc=$rc, gid=$gid), moving job to failed: $job_file" >&2
     mv "$job_file" "$FAILED_DIR/"
   fi
 }
